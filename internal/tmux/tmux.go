@@ -2243,18 +2243,34 @@ func hasDescendantWithNamesPosix(pid string, names []string, depth int) bool {
 			continue
 		}
 		// Format: "PID name" e.g., "29677 node"
+		// On macOS, pgrep -l may omit the name for some processes (gt-d0x),
+		// so handle lines with only a PID.
 		parts := strings.Fields(line)
+		if len(parts) == 0 {
+			continue
+		}
+		childPid := parts[0]
 		if len(parts) >= 2 {
-			childPid := parts[0]
 			childName := parts[1]
-			// Direct match
+			// Direct match on pgrep-reported name
 			if nameSet[childName] {
 				return true
 			}
-			// Recursive check of descendants
-			if hasDescendantWithNames(childPid, names, depth+1) {
+			// pgrep -l and ps comm can disagree on macOS (gt-d0x): pgrep may
+			// report "node" while the actual binary (via ps COMM) is "codex".
+			// Fall back to ps-based check when the pgrep name doesn't match.
+			if processMatchesNames(childPid, names) {
 				return true
 			}
+		} else {
+			// pgrep returned PID without name — use ps to check the actual binary
+			if processMatchesNames(childPid, names) {
+				return true
+			}
+		}
+		// Recursive check of descendants
+		if hasDescendantWithNames(childPid, names, depth+1) {
+			return true
 		}
 	}
 	return false
