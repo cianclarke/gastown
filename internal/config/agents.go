@@ -270,17 +270,21 @@ var builtinPresets = map[AgentPreset]*AgentPresetInfo{
 		SessionIDEnv:        "",                // Codex captures from JSONL output
 		ResumeFlag:          "resume",
 		ResumeStyle:         "subcommand",
-		SupportsHooks:       false, // Use env/files instead
+		SupportsHooks:       true,
 		SupportsForkSession: false,
 		NonInteractive: &NonInteractiveConfig{
 			Subcommand: "exec",
 			OutputFlag: "--json",
 		},
 		// Runtime defaults
-		PromptMode:        "none",
-		ReadyPromptPrefix: "› ",
-		ReadyDelayMs:      3000,
-		InstructionsFile:  "AGENTS.md",
+		PromptMode:           "arg",
+		HooksProvider:        "codex",
+		HooksDir:             ".codex",
+		HooksSettingsFile:    "hooks.json",
+		ReadyPromptPrefix:    "› ",
+		ReadyDelayMs:         3000,
+		InstructionsFile:     "AGENTS.md",
+		HasTurnBoundaryDrain: true,
 	},
 	AgentCursor: {
 		Name:                AgentCursor,
