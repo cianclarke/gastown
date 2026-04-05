@@ -612,7 +612,7 @@ func TestResolveMayorRuntime(t *testing.T) {
 			wantRuntime: "codex",
 		},
 		{
-			name: "falls back to town settings",
+			name: "falls back to claude for infrastructure role despite town default",
 			sessionEnv: func(string, string) (string, error) {
 				return "", os.ErrNotExist
 			},
@@ -624,7 +624,7 @@ func TestResolveMayorRuntime(t *testing.T) {
 					t.Fatalf("SaveTownSettings: %v", err)
 				}
 			},
-			wantRuntime: "codex",
+			wantRuntime: "claude",
 		},
 		{
 			name: "uses custom role agent alias",

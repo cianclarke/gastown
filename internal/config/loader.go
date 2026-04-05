@@ -1413,6 +1413,18 @@ func IsResolvedAgentClaude(rc *RuntimeConfig) bool {
 // When Provider is explicitly set, it's authoritative. When empty, the Command
 // is checked: bare "claude", a path ending in "/claude" (or "\claude" on Windows),
 // or an empty command (the default) all indicate Claude.
+// isInfrastructureRole returns true for roles that run Gas Town protocol and
+// require Claude by default. These roles should not inherit default_agent
+// settings intended for worker agents.
+func isInfrastructureRole(role string) bool {
+	switch role {
+	case "mayor", "deacon", "witness", "refinery", "boot":
+		return true
+	default:
+		return false
+	}
+}
+
 func isClaudeAgent(rc *RuntimeConfig) bool {
 	if rc.Provider != "" {
 		return rc.Provider == "claude"
@@ -1655,6 +1667,17 @@ func resolveRoleAgentConfigCore(role, townRoot, rigPath string) *RuntimeConfig {
 		}
 	}
 
+	// Infrastructure roles (witness, refinery, mayor, deacon, boot) default to
+	// Claude when there is no explicit role_agents override. These roles run Gas
+	// Town protocol (CLAUDE.md, hooks, patrol formulas) which requires Claude.
+	// The town's default_agent setting is intended for worker agents (polecats,
+	// crew) and should not pull infrastructure into a non-Claude runtime.
+	if isInfrastructureRole(role) {
+		rc := lookupAgentConfig("claude", townSettings, rigSettings)
+		rc.ResolvedAgent = "claude"
+		return rc
+	}
+
 	// Fall back to existing resolution (rig's Agent → town's DefaultAgent → "claude")
 	// Use internal version — caller already holds resolveConfigMu.
 	return resolveAgentConfigInternal(townRoot, rigPath)
@@ -1696,6 +1719,12 @@ func ResolveRoleAgentName(role, townRoot, rigPath string) (agentName string, isR
 		if name, ok := townSettings.RoleAgents[role]; ok && name != "" {
 			return name, true
 		}
+	}
+
+	// Infrastructure roles default to Claude without falling through to
+	// default_agent, which is intended for worker agents.
+	if isInfrastructureRole(role) {
+		return "claude", false
 	}
 
 	// Fall back to existing resolution

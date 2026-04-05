@@ -1399,8 +1399,9 @@ func TestBuildAgentStartupCommandWithAgentOverride(t *testing.T) {
 		t.Fatalf("Chdir: %v", err)
 	}
 
-	t.Run("empty override uses default agent", func(t *testing.T) {
-		// New signature: (role, rig, townRoot, rigPath, prompt, agentOverride)
+	t.Run("empty override uses claude for infrastructure roles", func(t *testing.T) {
+		// Infrastructure roles (mayor, witness, etc.) default to Claude even when
+		// default_agent is set to something else, because Gas Town protocol requires Claude.
 		cmd, err := BuildAgentStartupCommandWithAgentOverride("mayor", "", "", "", "", "")
 		if err != nil {
 			t.Fatalf("BuildAgentStartupCommandWithAgentOverride: %v", err)
@@ -1411,8 +1412,8 @@ func TestBuildAgentStartupCommandWithAgentOverride(t *testing.T) {
 		if !strings.Contains(cmd, "BD_ACTOR=mayor") {
 			t.Fatalf("expected BD_ACTOR export in command: %q", cmd)
 		}
-		if !strings.Contains(cmd, "gemini --approval-mode yolo") {
-			t.Fatalf("expected gemini command in output: %q", cmd)
+		if !strings.Contains(cmd, "claude --dangerously-skip-permissions") {
+			t.Fatalf("expected claude command for infrastructure role, got: %q", cmd)
 		}
 	})
 
@@ -1463,7 +1464,7 @@ func TestBuildCrewStartupCommandWithAgentOverride(t *testing.T) {
 	}
 }
 
-func TestBuildStartupCommand_UsesRigAgentWhenRigPathProvided(t *testing.T) {
+func TestBuildStartupCommand_UsesRigAgentForWorkerRoles(t *testing.T) {
 	t.Parallel()
 	townRoot := t.TempDir()
 	rigPath := filepath.Join(townRoot, "testrig")
@@ -1480,12 +1481,35 @@ func TestBuildStartupCommand_UsesRigAgentWhenRigPathProvided(t *testing.T) {
 		t.Fatalf("SaveRigSettings: %v", err)
 	}
 
-	cmd := BuildStartupCommand(map[string]string{"GT_ROLE": "witness"}, rigPath, "")
+	// Worker roles (polecat) should use the rig's agent setting
+	cmd := BuildStartupCommand(map[string]string{"GT_ROLE": "polecat"}, rigPath, "")
 	if !strings.Contains(cmd, "codex") {
-		t.Fatalf("expected rig agent (codex) in command: %q", cmd)
+		t.Fatalf("expected rig agent (codex) for worker role: %q", cmd)
 	}
-	if strings.Contains(cmd, "gemini --approval-mode yolo") {
-		t.Fatalf("did not expect town default agent in command: %q", cmd)
+}
+
+func TestBuildStartupCommand_InfraRolesDefaultToClaude(t *testing.T) {
+	t.Parallel()
+	townRoot := t.TempDir()
+	rigPath := filepath.Join(townRoot, "testrig")
+
+	townSettings := NewTownSettings()
+	townSettings.DefaultAgent = "codex"
+	if err := SaveTownSettings(TownSettingsPath(townRoot), townSettings); err != nil {
+		t.Fatalf("SaveTownSettings: %v", err)
+	}
+
+	rigSettings := NewRigSettings()
+	rigSettings.Agent = "codex"
+	if err := SaveRigSettings(RigSettingsPath(rigPath), rigSettings); err != nil {
+		t.Fatalf("SaveRigSettings: %v", err)
+	}
+
+	// Infrastructure roles (witness) should default to Claude even when
+	// rig.Agent and town.DefaultAgent are set to codex
+	cmd := BuildStartupCommand(map[string]string{"GT_ROLE": "witness"}, rigPath, "")
+	if !strings.Contains(cmd, "claude --dangerously-skip-permissions") {
+		t.Fatalf("expected claude for infrastructure role witness, got: %q", cmd)
 	}
 }
 
