@@ -75,6 +75,43 @@ func parseBranchName(branch string) branchInfo {
 	return info
 }
 
+// resolveIssueIDForSubmission picks the issue ID that should be recorded on an
+// MR submission. Explicit flags win, then the agent's active assigned bead,
+// then the branch-derived fallback.
+//
+// This prevents stale polecat branch names from attributing new work to an old
+// issue after a branch is reused or reassigned.
+func resolveIssueIDForSubmission(explicitIssue, branchIssue, activeIssue string) (issueID string, usedActive bool) {
+	if explicitIssue != "" {
+		return explicitIssue, false
+	}
+	if activeIssue != "" {
+		return activeIssue, activeIssue != branchIssue && branchIssue != ""
+	}
+	return branchIssue, false
+}
+
+// findActiveBeadForAgent returns the currently assigned active bead for an
+// agent, preferring hooked work over in-progress work.
+func findActiveBeadForAgent(bd *beads.Beads, agentID string) string {
+	if agentID == "" {
+		return ""
+	}
+
+	for _, status := range []string{beads.StatusHooked, "in_progress"} {
+		activeBeads, err := bd.List(beads.ListOptions{
+			Status:   status,
+			Assignee: agentID,
+			Priority: -1,
+		})
+		if err == nil && len(activeBeads) > 0 {
+			return activeBeads[0].ID
+		}
+	}
+
+	return ""
+}
+
 func runMqSubmit(cmd *cobra.Command, args []string) error {
 	// Find workspace
 	townRoot, err := workspace.FindFromCwdOrError()
@@ -147,19 +184,23 @@ func runMqSubmit(cmd *cobra.Command, args []string) error {
 	// Parse branch info
 	info := parseBranchName(branch)
 
-	// Override with explicit flags
-	issueID := mqSubmitIssue
-	if issueID == "" {
-		issueID = info.Issue
+	// Initialize beads before resolving source issue so we can consult the
+	// agent's active assignment when the branch name is stale.
+	bd := beads.New(cwd)
+
+	activeIssueID := ""
+	if agentID := detectSender(); agentID != "" {
+		activeIssueID = findActiveBeadForAgent(bd, agentID)
 	}
+	issueID, usedActiveIssue := resolveIssueIDForSubmission(mqSubmitIssue, info.Issue, activeIssueID)
 	worker := info.Worker
 
 	if issueID == "" {
 		return fmt.Errorf("cannot determine source issue from branch '%s'; use --issue to specify", branch)
 	}
-
-	// Initialize beads for looking up source issue
-	bd := beads.New(cwd)
+	if usedActiveIssue {
+		style.PrintWarning("branch issue %s does not match active assigned work %s; using active issue for MR metadata", info.Issue, issueID)
+	}
 
 	// Determine target branch
 	// Priority: explicit --epic > formula_vars base_branch > integration branch auto-detect > rig default.

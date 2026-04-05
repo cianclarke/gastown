@@ -252,11 +252,10 @@ func TestDoneCircularRedirectProtection(t *testing.T) {
 	}
 }
 
-// TestFindHookedBeadForAgent verifies that findHookedBeadForAgent correctly
-// finds hooked beads by querying status=hooked + assignee (hq-l6mm5).
-// This is critical because branch names like "polecat/furiosa-mkb0vq9f" don't
-// contain the actual issue ID (test-845.1), but the status query finds it.
-func TestFindHookedBeadForAgent(t *testing.T) {
+// TestFindActiveBeadForAgent verifies that findActiveBeadForAgent prefers
+// hooked work, then falls back to in-progress work for the current assignee.
+// This is what protects gt done from stale branch issue IDs after branch reuse.
+func TestFindActiveBeadForAgent(t *testing.T) {
 	// Skip: bd CLI 0.47.2 has a bug where database writes don't commit
 	// ("sql: database is closed" during auto-flush). This blocks tests
 	// that need to create issues. See internal issue for tracking.
@@ -274,7 +273,7 @@ func TestFindHookedBeadForAgent(t *testing.T) {
 			setupBeads: func(t *testing.T, bd *beads.Beads) {
 				// Create a task and set it to hooked with assignee
 				_, err := bd.CreateWithID("test-456", beads.CreateOptions{
-					Title: "Task to be hooked",
+					Title:  "Task to be hooked",
 					Labels: []string{"gt:task"},
 				})
 				if err != nil {
@@ -290,6 +289,28 @@ func TestFindHookedBeadForAgent(t *testing.T) {
 				}
 			},
 			wantIssueID: "test-456",
+		},
+		{
+			name:    "in-progress bead assigned to agent returns issue ID",
+			agentID: "testrig/polecats/citadel",
+			setupBeads: func(t *testing.T, bd *beads.Beads) {
+				_, err := bd.CreateWithID("test-789", beads.CreateOptions{
+					Title:  "Task in progress",
+					Labels: []string{"gt:task"},
+				})
+				if err != nil {
+					t.Fatalf("create task bead: %v", err)
+				}
+				inProgress := "in_progress"
+				assignee := "testrig/polecats/citadel"
+				if err := bd.Update("test-789", beads.UpdateOptions{
+					Status:   &inProgress,
+					Assignee: &assignee,
+				}); err != nil {
+					t.Fatalf("update bead to in_progress: %v", err)
+				}
+			},
+			wantIssueID: "test-789",
 		},
 		{
 			name:        "no hooked beads returns empty",
@@ -322,9 +343,9 @@ func TestFindHookedBeadForAgent(t *testing.T) {
 
 			tt.setupBeads(t, bd)
 
-			got := findHookedBeadForAgent(bd, tt.agentID)
+			got := findActiveBeadForAgent(bd, tt.agentID)
 			if got != tt.wantIssueID {
-				t.Errorf("findHookedBeadForAgent(%q) = %q, want %q", tt.agentID, got, tt.wantIssueID)
+				t.Errorf("findActiveBeadForAgent(%q) = %q, want %q", tt.agentID, got, tt.wantIssueID)
 			}
 		})
 	}
@@ -537,9 +558,9 @@ func TestSessionKillGateGuardLogic(t *testing.T) {
 func TestMRVerificationSetsMRFailed(t *testing.T) {
 	tests := []struct {
 		name         string
-		createErr    error  // error from bd.Create
-		showErr      error  // error from bd.Show (verification)
-		showReturns  bool   // whether Show returns a non-nil issue
+		createErr    error // error from bd.Create
+		showErr      error // error from bd.Show (verification)
+		showReturns  bool  // whether Show returns a non-nil issue
 		wantMRFailed bool
 	}{
 		{
@@ -976,7 +997,7 @@ func TestReadDoneCheckpoints(t *testing.T) {
 			},
 		},
 		{
-			name:   "mixed with done-intent and other labels",
+			name: "mixed with done-intent and other labels",
 			labels: []string{
 				"gt:agent",
 				"done-intent:COMPLETED:1738972800",
@@ -1122,12 +1143,12 @@ func TestCheckpointNilMapSafe(t *testing.T) {
 // convoy merge=direct was not propagated because cross-rig dep resolution failed.
 func TestConvoyInfoFallbackChain(t *testing.T) {
 	tests := []struct {
-		name            string
-		attachmentInfo  *ConvoyInfo // Result from getConvoyInfoFromIssue
-		depInfo         *ConvoyInfo // Result from getConvoyInfoForIssue
-		wantConvoyID    string
-		wantMerge       string
-		wantNil         bool
+		name           string
+		attachmentInfo *ConvoyInfo // Result from getConvoyInfoFromIssue
+		depInfo        *ConvoyInfo // Result from getConvoyInfoForIssue
+		wantConvoyID   string
+		wantMerge      string
+		wantNil        bool
 	}{
 		{
 			name:           "attachment fields provide convoy info",
@@ -1193,9 +1214,9 @@ func TestConvoyInfoFallbackChain(t *testing.T) {
 // closing and caused infinite dispatch loops.
 func TestHookedBeadCloseNotRestrictedToHookedStatus(t *testing.T) {
 	tests := []struct {
-		name       string
-		status     string
-		wantClose  bool
+		name      string
+		status    string
+		wantClose bool
 	}{
 		{"status hooked → close", "hooked", true},
 		{"status in_progress → close", "in_progress", true},
@@ -1485,4 +1506,3 @@ func testRunGit(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
 	}
 }
-

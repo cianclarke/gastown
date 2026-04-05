@@ -77,6 +77,58 @@ func TestParseBranchName(t *testing.T) {
 	}
 }
 
+func TestResolveIssueIDForSubmission(t *testing.T) {
+	tests := []struct {
+		name           string
+		explicitIssue  string
+		branchIssue    string
+		activeIssue    string
+		wantIssue      string
+		wantUsedActive bool
+	}{
+		{
+			name:           "explicit issue wins",
+			explicitIssue:  "ha-explicit",
+			branchIssue:    "ha-branch",
+			activeIssue:    "ha-active",
+			wantIssue:      "ha-explicit",
+			wantUsedActive: false,
+		},
+		{
+			name:           "active issue overrides stale branch issue",
+			branchIssue:    "ha-old",
+			activeIssue:    "ha-new",
+			wantIssue:      "ha-new",
+			wantUsedActive: true,
+		},
+		{
+			name:           "active issue matches branch issue",
+			branchIssue:    "ha-same",
+			activeIssue:    "ha-same",
+			wantIssue:      "ha-same",
+			wantUsedActive: false,
+		},
+		{
+			name:           "branch issue used when no active issue",
+			branchIssue:    "ha-branch",
+			wantIssue:      "ha-branch",
+			wantUsedActive: false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			gotIssue, gotUsedActive := resolveIssueIDForSubmission(tt.explicitIssue, tt.branchIssue, tt.activeIssue)
+			if gotIssue != tt.wantIssue {
+				t.Fatalf("resolveIssueIDForSubmission() issue = %q, want %q", gotIssue, tt.wantIssue)
+			}
+			if gotUsedActive != tt.wantUsedActive {
+				t.Fatalf("resolveIssueIDForSubmission() usedActive = %v, want %v", gotUsedActive, tt.wantUsedActive)
+			}
+		})
+	}
+}
+
 func TestFormatMRAge(t *testing.T) {
 	tests := []struct {
 		name      string
@@ -378,7 +430,7 @@ func TestMRFilteringByLabel(t *testing.T) {
 			issue: &beads.Issue{
 				ID:     "mr-1",
 				Title:  "Merge: test-branch",
-				Type:   "task", // Wrong type (default from bd create)
+				Type:   "task",                       // Wrong type (default from bd create)
 				Labels: []string{"gt:merge-request"}, // Correct label
 			},
 			wantIsMR: true,

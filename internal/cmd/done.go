@@ -321,19 +321,23 @@ func runDone(cmd *cobra.Command, args []string) (retErr error) {
 	// Parse branch info
 	info := parseBranchName(branch)
 
-	// Override with explicit flags
-	issueID := doneIssue
-	if issueID == "" {
-		issueID = info.Issue
-	}
-	worker := info.Worker
-
 	// Determine polecat name from sender detection
 	sender := detectSender()
 	polecatName := ""
 	if parts := strings.Split(sender, "/"); len(parts) >= 2 {
 		polecatName = parts[len(parts)-1]
 	}
+
+	// Resolve source issue ID.
+	// Explicit --issue wins, otherwise prefer the agent's active assigned bead
+	// over a stale issue embedded in the branch name.
+	bd := beads.New(cwd)
+	activeIssueID := findActiveBeadForAgent(bd, sender)
+	issueID, usedActiveIssue := resolveIssueIDForSubmission(doneIssue, info.Issue, activeIssueID)
+	if usedActiveIssue {
+		style.PrintWarning("branch issue %s does not match active assigned work %s; using active issue for MR metadata", info.Issue, issueID)
+	}
+	worker := info.Worker
 
 	// Get agent bead ID for cross-referencing
 	var agentBeadID string
@@ -355,8 +359,7 @@ func runDone(cmd *cobra.Command, args []string) (retErr error) {
 	// assigned to this agent. This replaces reading agent_bead.hook_bead
 	// (hq-l6mm5: direct bead tracking instead of agent bead slot).
 	if issueID == "" && sender != "" {
-		bd := beads.New(cwd)
-		if hookIssue := findHookedBeadForAgent(bd, sender); hookIssue != "" {
+		if hookIssue := findActiveBeadForAgent(bd, sender); hookIssue != "" {
 			issueID = hookIssue
 		}
 	}
@@ -371,7 +374,6 @@ func runDone(cmd *cobra.Command, args []string) (retErr error) {
 	// skip those stages to avoid repeating work or hitting errors.
 	checkpoints := map[DoneCheckpoint]string{}
 	if agentBeadID != "" {
-		bd := beads.New(cwd)
 		setDoneIntentLabel(bd, agentBeadID, exitType)
 		checkpoints = readDoneCheckpoints(bd, agentBeadID)
 		if len(checkpoints) > 0 {
@@ -1513,13 +1515,13 @@ func updateAgentStateOnDone(cwd, townRoot, exitType, issueID string) {
 	}
 	bd := beads.New(beadsPath)
 
-	// Find the hooked bead to close. Use issueID directly instead of reading
-	// agent bead's hook_bead slot (hq-l6mm5: direct bead tracking).
+	// Find the active work bead to close. Use issueID directly when available,
+	// otherwise fall back to the agent's active assigned bead.
 	hookedBeadID := issueID
 	if hookedBeadID == "" {
-		// Fallback: query for hooked beads assigned to this agent
+		// Fallback: query for hooked/in-progress beads assigned to this agent.
 		agentID := roleInfo.ActorString()
-		if found := findHookedBeadForAgent(bd, agentID); found != "" {
+		if found := findActiveBeadForAgent(bd, agentID); found != "" {
 			hookedBeadID = found
 		}
 	}
@@ -1632,25 +1634,6 @@ doneStateUpdate:
 	// lingering labels to detect the zombie and resume from checkpoints.
 	clearDoneIntentLabel(bd, agentBeadID)
 	clearDoneCheckpoints(bd, agentBeadID)
-}
-
-// findHookedBeadForAgent queries for beads with status=hooked assigned to this agent.
-// This is the authoritative source for what work a polecat is doing, since the
-// work bead itself tracks status and assignee (hq-l6mm5).
-// Returns empty string if no hooked bead is found.
-func findHookedBeadForAgent(bd *beads.Beads, agentID string) string {
-	if agentID == "" {
-		return ""
-	}
-	hookedBeads, err := bd.List(beads.ListOptions{
-		Status:   beads.StatusHooked,
-		Assignee: agentID,
-		Priority: -1,
-	})
-	if err != nil || len(hookedBeads) == 0 {
-		return ""
-	}
-	return hookedBeads[0].ID
 }
 
 // parseCleanupStatus converts a string flag value to a CleanupStatus.
