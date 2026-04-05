@@ -100,6 +100,105 @@ func TestManager_Queue_NoBeads(t *testing.T) {
 	t.Logf("Queue() returned error (expected without beads): %v", err)
 }
 
+func TestManager_HasActivePatrol_FalseWhenNoHookedPatrol(t *testing.T) {
+	mgr, rigPath := setupTestManager(t)
+	testutil.RequireDoltContainer(t)
+	port, _ := strconv.Atoi(testutil.DoltContainerPort())
+	b := beads.NewIsolatedWithPort(rigPath, port)
+	if err := b.Init("gt"); err != nil {
+		t.Skipf("bd init unavailable in test environment: %v", err)
+	}
+
+	active, err := mgr.hasActivePatrol()
+	if err != nil {
+		t.Fatalf("hasActivePatrol() error: %v", err)
+	}
+	if active {
+		t.Fatal("hasActivePatrol() = true, want false")
+	}
+}
+
+func TestManager_HasActivePatrol_TrueWithOpenChild(t *testing.T) {
+	mgr, rigPath := setupTestManager(t)
+	testutil.RequireDoltContainer(t)
+	port, _ := strconv.Atoi(testutil.DoltContainerPort())
+	b := beads.NewIsolatedWithPort(rigPath, port)
+	if err := b.Init("gt"); err != nil {
+		t.Skipf("bd init unavailable in test environment: %v", err)
+	}
+
+	root, err := b.Create(beads.CreateOptions{
+		Title: "mol-refinery-patrol: cycle",
+	})
+	if err != nil {
+		t.Fatalf("create patrol root: %v", err)
+	}
+	hooked := beads.StatusHooked
+	if err := b.Update(root.ID, beads.UpdateOptions{
+		Status:   &hooked,
+		Assignee: stringPtr("testrig/refinery"),
+	}); err != nil {
+		t.Fatalf("hook patrol root: %v", err)
+	}
+	if _, err := b.Create(beads.CreateOptions{
+		Title:  "queue-scan",
+		Parent: root.ID,
+	}); err != nil {
+		t.Fatalf("create patrol child: %v", err)
+	}
+
+	active, err := mgr.hasActivePatrol()
+	if err != nil {
+		t.Fatalf("hasActivePatrol() error: %v", err)
+	}
+	if !active {
+		t.Fatal("hasActivePatrol() = false, want true")
+	}
+}
+
+func TestManager_HasActivePatrol_FalseWhenOnlyClosedChildrenRemain(t *testing.T) {
+	mgr, rigPath := setupTestManager(t)
+	testutil.RequireDoltContainer(t)
+	port, _ := strconv.Atoi(testutil.DoltContainerPort())
+	b := beads.NewIsolatedWithPort(rigPath, port)
+	if err := b.Init("gt"); err != nil {
+		t.Skipf("bd init unavailable in test environment: %v", err)
+	}
+
+	root, err := b.Create(beads.CreateOptions{
+		Title: "mol-refinery-patrol: stale",
+	})
+	if err != nil {
+		t.Fatalf("create patrol root: %v", err)
+	}
+	hooked := beads.StatusHooked
+	if err := b.Update(root.ID, beads.UpdateOptions{
+		Status:   &hooked,
+		Assignee: stringPtr("testrig/refinery"),
+	}); err != nil {
+		t.Fatalf("hook patrol root: %v", err)
+	}
+	child, err := b.Create(beads.CreateOptions{
+		Title:  "queue-scan",
+		Parent: root.ID,
+	})
+	if err != nil {
+		t.Fatalf("create patrol child: %v", err)
+	}
+	closed := "closed"
+	if err := b.Update(child.ID, beads.UpdateOptions{Status: &closed}); err != nil {
+		t.Fatalf("close patrol child: %v", err)
+	}
+
+	active, err := mgr.hasActivePatrol()
+	if err != nil {
+		t.Fatalf("hasActivePatrol() error: %v", err)
+	}
+	if active {
+		t.Fatal("hasActivePatrol() = true, want false")
+	}
+}
+
 func TestManager_Queue_FiltersClosedMergeRequests(t *testing.T) {
 	mgr, rigPath := setupTestManager(t)
 	testutil.RequireDoltContainer(t)
@@ -110,14 +209,14 @@ func TestManager_Queue_FiltersClosedMergeRequests(t *testing.T) {
 	}
 
 	openIssue, err := b.Create(beads.CreateOptions{
-		Title: "Open MR",
+		Title:  "Open MR",
 		Labels: []string{"gt:merge-request"},
 	})
 	if err != nil {
 		t.Fatalf("create open merge-request issue: %v", err)
 	}
 	closedIssue, err := b.Create(beads.CreateOptions{
-		Title: "Closed MR",
+		Title:  "Closed MR",
 		Labels: []string{"gt:merge-request"},
 	})
 	if err != nil {
@@ -148,6 +247,10 @@ func TestManager_Queue_FiltersClosedMergeRequests(t *testing.T) {
 	if !sawOpen {
 		t.Fatalf("queue missing expected open merge-request %s", openIssue.ID)
 	}
+}
+
+func stringPtr(v string) *string {
+	return &v
 }
 
 func TestManager_FindMR_NoBeads(t *testing.T) {
@@ -226,7 +329,7 @@ func TestManager_PostMerge_ClosesMRAndSourceIssue(t *testing.T) {
 
 	// Create a source issue
 	srcIssue, err := b.Create(beads.CreateOptions{
-		Title: "Implement feature X",
+		Title:  "Implement feature X",
 		Labels: []string{"gt:task"},
 	})
 	if err != nil {

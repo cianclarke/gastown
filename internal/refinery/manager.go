@@ -46,6 +46,8 @@ type scoredIssue struct {
 	score float64
 }
 
+const refineryPatrolTitlePrefix = "mol-refinery-patrol"
+
 // NewManager creates a new refinery manager for a rig.
 func NewManager(r *rig.Rig) *Manager {
 	return &Manager{
@@ -75,7 +77,17 @@ func (m *Manager) IsRunning() (bool, error) {
 	t := tmux.NewTmux()
 	sessionName := m.SessionName()
 	status := t.CheckSessionHealth(sessionName, 0)
-	return status == tmux.SessionHealthy, nil
+	if status != tmux.SessionHealthy {
+		return false, nil
+	}
+
+	activePatrol, err := m.hasActivePatrol()
+	if err != nil {
+		// Fail open on beads/Dolt errors so transient patrol metadata outages
+		// do not flap a healthy refinery session.
+		return true, nil
+	}
+	return activePatrol, nil
 }
 
 // IsHealthy checks if the refinery is running and has been active recently.
@@ -124,12 +136,23 @@ func (m *Manager) Start(foreground bool, agentOverride string) error {
 	if running {
 		// Session exists - check if agent is actually running (healthy vs zombie)
 		if t.IsAgentAlive(sessionID) {
-			return ErrAlreadyRunning
-		}
-		// Zombie - tmux alive but agent dead. Kill and recreate.
-		_, _ = fmt.Fprintln(m.output, "⚠ Detected zombie session (tmux alive, agent dead). Recreating...")
-		if err := t.KillSession(sessionID); err != nil {
-			return fmt.Errorf("killing zombie session: %w", err)
+			activePatrol, err := m.hasActivePatrol()
+			if err == nil && activePatrol {
+				return ErrAlreadyRunning
+			}
+			if err != nil {
+				return ErrAlreadyRunning
+			}
+			_, _ = fmt.Fprintln(m.output, "⚠ Detected refinery session without an active patrol hook. Recreating...")
+			if err := t.KillSession(sessionID); err != nil {
+				return fmt.Errorf("killing non-patrolling refinery session: %w", err)
+			}
+		} else {
+			// Zombie - tmux alive but agent dead. Kill and recreate.
+			_, _ = fmt.Fprintln(m.output, "⚠ Detected zombie session (tmux alive, agent dead). Recreating...")
+			if err := t.KillSession(sessionID); err != nil {
+				return fmt.Errorf("killing zombie session: %w", err)
+			}
 		}
 	}
 
@@ -388,6 +411,53 @@ func compareScoredIssues(a, b scoredIssue) bool {
 		return a.issue != nil
 	}
 	return a.issue.ID < b.issue.ID
+}
+
+func (m *Manager) hasActivePatrol() (bool, error) {
+	b := beads.New(m.rig.BeadsPath())
+	hooked, err := b.List(beads.ListOptions{
+		Status:   beads.StatusHooked,
+		Assignee: fmt.Sprintf("%s/refinery", m.rig.Name),
+		Priority: -1,
+	})
+	if err != nil {
+		return false, fmt.Errorf("listing hooked refinery patrols: %w", err)
+	}
+
+	for _, issue := range hooked {
+		if issue == nil || !strings.HasPrefix(issue.Title, refineryPatrolTitlePrefix) {
+			continue
+		}
+		active, err := patrolHasOpenChildren(b, issue.ID)
+		if err != nil {
+			return false, err
+		}
+		if active {
+			return true, nil
+		}
+	}
+
+	return false, nil
+}
+
+func patrolHasOpenChildren(b *beads.Beads, parentID string) (bool, error) {
+	children, err := b.List(beads.ListOptions{
+		Parent:   parentID,
+		Status:   "all",
+		Priority: -1,
+	})
+	if err != nil {
+		return false, fmt.Errorf("listing patrol children for %s: %w", parentID, err)
+	}
+	if len(children) == 0 {
+		return true, nil
+	}
+	for _, child := range children {
+		if child != nil && child.Status != "closed" {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // calculateIssueScore computes the priority score for an MR issue.
