@@ -274,7 +274,7 @@ func TestFindHookedBeadForAgent(t *testing.T) {
 			setupBeads: func(t *testing.T, bd *beads.Beads) {
 				// Create a task and set it to hooked with assignee
 				_, err := bd.CreateWithID("test-456", beads.CreateOptions{
-					Title: "Task to be hooked",
+					Title:  "Task to be hooked",
 					Labels: []string{"gt:task"},
 				})
 				if err != nil {
@@ -537,9 +537,9 @@ func TestSessionKillGateGuardLogic(t *testing.T) {
 func TestMRVerificationSetsMRFailed(t *testing.T) {
 	tests := []struct {
 		name         string
-		createErr    error  // error from bd.Create
-		showErr      error  // error from bd.Show (verification)
-		showReturns  bool   // whether Show returns a non-nil issue
+		createErr    error // error from bd.Create
+		showErr      error // error from bd.Show (verification)
+		showReturns  bool  // whether Show returns a non-nil issue
 		wantMRFailed bool
 	}{
 		{
@@ -842,6 +842,68 @@ func TestConvoyMergeStrategyNotification(t *testing.T) {
 	}
 }
 
+func TestShouldDeleteRemoteBranchAfterDone(t *testing.T) {
+	tests := []struct {
+		name             string
+		exitType         string
+		branch           string
+		mrID             string
+		pushFailed       bool
+		keepRemoteBranch bool
+		want             bool
+	}{
+		{
+			name:     "completed no-mr polecat branch is deleted",
+			exitType: ExitCompleted,
+			branch:   "polecat/obsidian/ar-0osa@mngeum96",
+			want:     true,
+		},
+		{
+			name:     "mr-owned branch is left for refinery",
+			exitType: ExitCompleted,
+			branch:   "polecat/obsidian/ar-1mcv@mnhlgiu9",
+			mrID:     "ar-wisp-123",
+			want:     false,
+		},
+		{
+			name:             "human review branch is preserved",
+			exitType:         ExitCompleted,
+			branch:           "polecat/obsidian/ar-review@abc123",
+			keepRemoteBranch: true,
+			want:             false,
+		},
+		{
+			name:       "failed push cannot delete remote branch",
+			exitType:   ExitCompleted,
+			branch:     "polecat/obsidian/ar-0osa@mngeum96",
+			pushFailed: true,
+			want:       false,
+		},
+		{
+			name:     "deferred completion keeps branch",
+			exitType: ExitDeferred,
+			branch:   "polecat/obsidian/ar-0osa@mngeum96",
+			want:     false,
+		},
+		{
+			name:     "non-polecat branches are ignored",
+			exitType: ExitCompleted,
+			branch:   "feature/manual-review",
+			want:     false,
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := shouldDeleteRemoteBranchAfterDone(tt.exitType, tt.branch, tt.mrID, tt.pushFailed, tt.keepRemoteBranch)
+			if got != tt.want {
+				t.Fatalf("shouldDeleteRemoteBranchAfterDone(%q, %q, %q, %v, %v) = %v, want %v",
+					tt.exitType, tt.branch, tt.mrID, tt.pushFailed, tt.keepRemoteBranch, got, tt.want)
+			}
+		})
+	}
+}
+
 // TestConvoyMergeFromFields verifies that convoyMergeFromFields correctly
 // extracts the merge strategy from convoy descriptions using typed ConvoyFields.
 func TestConvoyMergeFromFields(t *testing.T) {
@@ -976,7 +1038,7 @@ func TestReadDoneCheckpoints(t *testing.T) {
 			},
 		},
 		{
-			name:   "mixed with done-intent and other labels",
+			name: "mixed with done-intent and other labels",
 			labels: []string{
 				"gt:agent",
 				"done-intent:COMPLETED:1738972800",
@@ -1122,12 +1184,12 @@ func TestCheckpointNilMapSafe(t *testing.T) {
 // convoy merge=direct was not propagated because cross-rig dep resolution failed.
 func TestConvoyInfoFallbackChain(t *testing.T) {
 	tests := []struct {
-		name            string
-		attachmentInfo  *ConvoyInfo // Result from getConvoyInfoFromIssue
-		depInfo         *ConvoyInfo // Result from getConvoyInfoForIssue
-		wantConvoyID    string
-		wantMerge       string
-		wantNil         bool
+		name           string
+		attachmentInfo *ConvoyInfo // Result from getConvoyInfoFromIssue
+		depInfo        *ConvoyInfo // Result from getConvoyInfoForIssue
+		wantConvoyID   string
+		wantMerge      string
+		wantNil        bool
 	}{
 		{
 			name:           "attachment fields provide convoy info",
@@ -1193,9 +1255,9 @@ func TestConvoyInfoFallbackChain(t *testing.T) {
 // closing and caused infinite dispatch loops.
 func TestHookedBeadCloseNotRestrictedToHookedStatus(t *testing.T) {
 	tests := []struct {
-		name       string
-		status     string
-		wantClose  bool
+		name      string
+		status    string
+		wantClose bool
 	}{
 		{"status hooked → close", "hooked", true},
 		{"status in_progress → close", "in_progress", true},
@@ -1485,4 +1547,3 @@ func testRunGit(t *testing.T, dir string, args ...string) {
 		t.Fatalf("git %v in %s: %v\n%s", args, dir, err, out)
 	}
 }
-

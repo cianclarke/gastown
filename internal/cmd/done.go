@@ -397,6 +397,7 @@ func runDone(cmd *cobra.Command, args []string) (retErr error) {
 	var mrID string
 	var pushFailed bool
 	var mrFailed bool
+	var keepRemoteBranch bool
 	var doneErrors []string
 	var convoyInfo *ConvoyInfo // Populated if issue is tracked by a convoy
 	if exitType == ExitCompleted {
@@ -584,6 +585,7 @@ func runDone(cmd *cobra.Command, args []string) (retErr error) {
 
 		// Handle "local" strategy: skip push and MR entirely
 		if convoyInfo != nil && convoyInfo.MergeStrategy == "local" {
+			keepRemoteBranch = true
 			fmt.Printf("%s Local merge strategy: skipping push and merge queue\n", style.Bold.Render("→"))
 			fmt.Printf("  Branch: %s\n", branch)
 			if issueID != "" {
@@ -771,6 +773,7 @@ func runDone(cmd *cobra.Command, args []string) (retErr error) {
 		if err == nil {
 			attachmentFields := beads.ParseAttachmentFields(sourceIssueForNoMerge)
 			if attachmentFields != nil && attachmentFields.NoMerge {
+				keepRemoteBranch = true
 				fmt.Printf("%s No-merge mode: skipping merge queue\n", style.Bold.Render("→"))
 				fmt.Printf("  Branch: %s\n", branch)
 				fmt.Printf("  Issue: %s\n", issueID)
@@ -1260,6 +1263,16 @@ notifyWitness:
 			}
 		}
 
+		if shouldDeleteRemoteBranchAfterDone(exitType, branch, mrID, pushFailed, keepRemoteBranch) {
+			if g.HasOpenPR(branch) {
+				style.PrintWarning("skipping remote branch delete for %s: open PR exists", branch)
+			} else if err := g.DeleteRemoteBranch("origin", branch); err != nil {
+				style.PrintWarning("could not delete remote branch %s: %v", branch, err)
+			} else {
+				fmt.Printf("%s Deleted remote branch %s\n", style.Bold.Render("✓"), branch)
+			}
+		}
+
 		fmt.Printf("%s Polecat transitioned to IDLE — ready for new work\n", style.Bold.Render("✓"))
 	}
 
@@ -1288,6 +1301,16 @@ notifyWitness:
 	}
 
 	return nil
+}
+
+func shouldDeleteRemoteBranchAfterDone(exitType, branch, mrID string, pushFailed, keepRemoteBranch bool) bool {
+	if exitType != ExitCompleted || pushFailed || keepRemoteBranch || mrID != "" {
+		return false
+	}
+	if branch == "" || branch == "main" || branch == "master" {
+		return false
+	}
+	return strings.HasPrefix(branch, "polecat/")
 }
 
 // pushSubmoduleChanges detects submodules modified between origin/defaultBranch
