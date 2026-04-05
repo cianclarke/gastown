@@ -26,8 +26,8 @@ func TestDefaultLifecycleConfig(t *testing.T) {
 	if p.WispReaper == nil || !p.WispReaper.Enabled {
 		t.Error("expected wisp_reaper to be enabled")
 	}
-	if p.WispReaper.IntervalStr != "30m" {
-		t.Errorf("expected wisp_reaper interval 30m, got %s", p.WispReaper.IntervalStr)
+	if p.WispReaper.IntervalStr != "1h" {
+		t.Errorf("expected wisp_reaper interval 1h, got %s", p.WispReaper.IntervalStr)
 	}
 	if p.WispReaper.DeleteAgeStr != "168h" {
 		t.Errorf("expected wisp_reaper delete_age 168h, got %s", p.WispReaper.DeleteAgeStr)
@@ -120,8 +120,8 @@ func TestEnsureLifecycleDefaults_PreservesExisting(t *testing.T) {
 		Version: 1,
 		Patrols: &PatrolsConfig{
 			WispReaper: &WispReaperConfig{
-				Enabled:     true,
-				IntervalStr: "1h", // User customized to 1h
+				Enabled:      true,
+				IntervalStr:  "1h",   // User customized to 1h
 				DeleteAgeStr: "336h", // User customized to 14 days
 			},
 		},
@@ -288,9 +288,9 @@ func TestEnsureLifecycleConfigFile_ProductionScenario(t *testing.T) {
 		Type:    "daemon-patrol-config",
 		Version: 1,
 		Patrols: &PatrolsConfig{
-			Deacon:   &PatrolConfig{Enabled: true, Interval: "5m", Agent: "deacon"},
-			Refinery: &PatrolConfig{Enabled: true, Interval: "5m", Agent: "refinery"},
-			Witness:  &PatrolConfig{Enabled: true, Interval: "5m", Agent: "witness"},
+			Deacon:     &PatrolConfig{Enabled: true, Interval: "5m", Agent: "deacon"},
+			Refinery:   &PatrolConfig{Enabled: true, Interval: "5m", Agent: "refinery"},
+			Witness:    &PatrolConfig{Enabled: true, Interval: "5m", Agent: "witness"},
 			DoltBackup: &DoltBackupConfig{Enabled: false},
 		},
 	}

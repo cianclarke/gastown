@@ -1,12 +1,16 @@
 package daemon
 
 import (
+	"encoding/json"
 	"fmt"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"time"
 
 	"github.com/steveyegge/gastown/internal/constants"
+	"github.com/steveyegge/gastown/internal/dog"
 	"github.com/steveyegge/gastown/internal/reaper"
 	"github.com/steveyegge/gastown/internal/util"
 )
@@ -26,6 +30,10 @@ const (
 	// Issues stale longer than this are auto-closed. Formula var: stale_issue_age.
 	defaultStaleIssueAge = 7 * 24 * time.Hour
 )
+
+type wispReaperDispatchState struct {
+	LastDispatchAt time.Time `json:"last_dispatch_at"`
+}
 
 // WispReaperConfig holds configuration for the wisp_reaper patrol.
 type WispReaperConfig struct {
@@ -81,6 +89,11 @@ func (d *Daemon) reapWisps() {
 	if !d.isPatrolActive("wisp_reaper") {
 		return
 	}
+	interval := wispReaperInterval(d.patrolConfig)
+	if ok, reason := d.shouldDispatchReaperDog(time.Now(), interval); !ok {
+		d.logger.Printf("wisp_reaper: skipping dispatch: %s", reason)
+		return
+	}
 
 	config := d.patrolConfig.Patrols.WispReaper
 	maxAge := wispReaperMaxAge(d.patrolConfig)
@@ -116,8 +129,77 @@ func (d *Daemon) reapWisps() {
 		d.reapWispsInline(config, maxAge, deleteAge, mol)
 		return
 	}
+	if err := d.recordWispReaperDispatch(time.Now()); err != nil {
+		d.logger.Printf("wisp_reaper: warning: failed to record dispatch timestamp: %v", err)
+	}
 
 	d.logger.Printf("wisp_reaper: dispatched to Dog for formula-driven execution")
+}
+
+func (d *Daemon) shouldDispatchReaperDog(now time.Time, interval time.Duration) (bool, string) {
+	if active, dogName, startedAt, err := d.findActiveReaperDog(); err != nil {
+		d.logger.Printf("wisp_reaper: warning: failed to inspect dog state: %v", err)
+	} else if active {
+		return false, fmt.Sprintf("dog %s is already running %s since %s", dogName, constants.MolDogReaper, startedAt.Format(time.RFC3339))
+	}
+
+	state, err := d.loadWispReaperDispatchState()
+	if err != nil {
+		return true, ""
+	}
+	if state.LastDispatchAt.IsZero() {
+		return true, ""
+	}
+	if interval <= 0 {
+		interval = defaultWispReaperInterval
+	}
+	if now.Sub(state.LastDispatchAt) < interval {
+		return false, fmt.Sprintf("last %s dispatch was %s ago (interval %s)", constants.MolDogReaper, now.Sub(state.LastDispatchAt).Round(time.Second), interval)
+	}
+	return true, ""
+}
+
+func (d *Daemon) findActiveReaperDog() (bool, string, time.Time, error) {
+	mgr := dog.NewManager(d.config.TownRoot, nil)
+	dogs, err := mgr.List()
+	if err != nil {
+		return false, "", time.Time{}, err
+	}
+	for _, dg := range dogs {
+		if dg.State == dog.StateWorking && dg.Work == constants.MolDogReaper {
+			return true, dg.Name, dg.WorkStartedAt, nil
+		}
+	}
+	return false, "", time.Time{}, nil
+}
+
+func (d *Daemon) wispReaperDispatchStatePath() string {
+	return filepath.Join(d.config.TownRoot, "daemon", "wisp_reaper_dispatch.json")
+}
+
+func (d *Daemon) loadWispReaperDispatchState() (*wispReaperDispatchState, error) {
+	path := d.wispReaperDispatchStatePath()
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return &wispReaperDispatchState{}, nil
+		}
+		return nil, err
+	}
+	var state wispReaperDispatchState
+	if err := json.Unmarshal(data, &state); err != nil {
+		return nil, err
+	}
+	return &state, nil
+}
+
+func (d *Daemon) recordWispReaperDispatch(ts time.Time) error {
+	if err := os.MkdirAll(filepath.Join(d.config.TownRoot, "daemon"), 0755); err != nil {
+		return err
+	}
+	return util.AtomicWriteJSON(d.wispReaperDispatchStatePath(), &wispReaperDispatchState{
+		LastDispatchAt: ts,
+	})
 }
 
 // dispatchReaperDog dispatches the mol-dog-reaper formula to a Dog via gt sling.
