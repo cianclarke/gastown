@@ -804,7 +804,7 @@ func TestGetMergeMessage_FromBranch(t *testing.T) {
 	e := newTestEngineer(t, workDir, g)
 	mr := makeMR("mr-x", "feat-branch", "main")
 
-	msg := e.getMergeMessage(mr)
+	msg := e.getMergeMessage(mr, mr.Branch)
 	if !strings.Contains(msg, "feat: add x feature") {
 		t.Errorf("expected original commit message, got %q", msg)
 	}
@@ -822,7 +822,7 @@ func TestGetMergeMessage_Fallback(t *testing.T) {
 		SourceIssue: "gt-abc",
 	}
 
-	msg := e.getMergeMessage(mr)
+	msg := e.getMergeMessage(mr, mr.Branch)
 	if !strings.Contains(msg, "Squash merge") {
 		t.Errorf("expected fallback message, got %q", msg)
 	}
@@ -859,6 +859,44 @@ func TestProcessBatch_SingleMR_BranchNotFound(t *testing.T) {
 	log := e.output.(*bytes.Buffer).String()
 	if !strings.Contains(log, "not found") {
 		t.Errorf("expected 'not found' in log output, got: %s", log)
+	}
+}
+
+// TestProcessBatch_SingleMR_RemoteOnlyBranch verifies that refinery processing
+// accepts an MR branch that exists on origin even when the local branch ref is gone.
+func TestProcessBatch_SingleMR_RemoteOnlyBranch(t *testing.T) {
+	workDir, g, cleanup := testGitRepo(t)
+	defer cleanup()
+
+	createFeatureBranch(t, workDir, "feature/remote-only", "feature.txt", "hello\n")
+	run(t, workDir, "git", "push", "-u", "origin", "feature/remote-only")
+	run(t, workDir, "git", "branch", "-D", "feature/remote-only")
+
+	e := newTestEngineer(t, workDir, g)
+
+	batch := []*MRInfo{makeMR("mr-remote", "feature/remote-only", "main")}
+	result := e.ProcessBatch(context.Background(), batch, "main", DefaultBatchConfig())
+
+	if result.Error != nil {
+		t.Fatalf("expected remote-only branch to merge, got error: %v", result.Error)
+	}
+	if len(result.Merged) != 1 || result.Merged[0].ID != "mr-remote" {
+		t.Fatalf("expected mr-remote to merge, got merged=%v", stackedIDs(result.Merged))
+	}
+	if len(result.Conflicts) != 0 {
+		t.Fatalf("expected no conflicts, got %v", stackedIDs(result.Conflicts))
+	}
+
+	if exists, err := g.BranchExists("feature/remote-only"); err != nil {
+		t.Fatalf("BranchExists(feature/remote-only): %v", err)
+	} else if exists {
+		t.Fatalf("expected local branch feature/remote-only to stay deleted")
+	}
+
+	if exists, err := g.RemoteTrackingBranchExists("origin", "feature/remote-only"); err != nil {
+		t.Fatalf("RemoteTrackingBranchExists(origin, feature/remote-only): %v", err)
+	} else if !exists {
+		t.Fatalf("expected origin/feature/remote-only to be fetched into the refinery clone")
 	}
 }
 

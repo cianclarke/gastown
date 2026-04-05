@@ -117,9 +117,11 @@ func (e *Engineer) BuildRebaseStack(ctx context.Context, batch []*MRInfo, target
 	for _, mr := range batch {
 		_, _ = fmt.Fprintf(e.output, "[Batch] Stacking MR %s (branch %s)...\n", mr.ID, mr.Branch)
 
-		// Check branch exists
-		exists, brErr := e.git.BranchExists(mr.Branch)
-		if brErr != nil || !exists {
+		sourceRef, brErr := e.resolveMergeRef(mr.Branch)
+		if brErr != nil {
+			return nil, nil, fmt.Errorf("resolve MR branch %s: %w", mr.Branch, brErr)
+		}
+		if sourceRef == "" {
 			// Branch not found — escalate to mayor (gas-556)
 			_, _ = fmt.Fprintf(e.output, "[Batch] MR %s: branch %s not found, escalating to mayor\n", mr.ID, mr.Branch)
 			e.HandleMRInfoFailure(mr, ProcessResult{BranchNotFound: true})
@@ -128,7 +130,7 @@ func (e *Engineer) BuildRebaseStack(ctx context.Context, batch []*MRInfo, target
 		}
 
 		// Check for conflicts before merging
-		conflictFiles, conflictErr := e.git.CheckConflicts(mr.Branch, target)
+		conflictFiles, conflictErr := e.git.CheckConflicts(sourceRef, target)
 		if conflictErr != nil || len(conflictFiles) > 0 {
 			_, _ = fmt.Fprintf(e.output, "[Batch] MR %s: conflicts detected, removing from batch\n", mr.ID)
 			conflicts = append(conflicts, mr)
@@ -139,8 +141,15 @@ func (e *Engineer) BuildRebaseStack(ctx context.Context, batch []*MRInfo, target
 			}
 			// Rebuild the stack with MRs stacked so far (minus the conflicting one)
 			for _, prev := range stacked {
-				msg := e.getMergeMessage(prev)
-				if mergeErr := e.git.MergeSquash(prev.Branch, msg); mergeErr != nil {
+				prevRef, refErr := e.resolveMergeRef(prev.Branch)
+				if refErr != nil {
+					return nil, nil, fmt.Errorf("resolve rebuild branch %s: %w", prev.Branch, refErr)
+				}
+				if prevRef == "" {
+					return nil, nil, fmt.Errorf("rebuild branch %s disappeared during conflict recovery", prev.Branch)
+				}
+				msg := e.getMergeMessage(prev, prevRef)
+				if mergeErr := e.git.MergeSquash(prevRef, msg); mergeErr != nil {
 					return nil, nil, fmt.Errorf("rebuild stack for %s: %w", prev.ID, mergeErr)
 				}
 			}
@@ -148,8 +157,8 @@ func (e *Engineer) BuildRebaseStack(ctx context.Context, batch []*MRInfo, target
 		}
 
 		// Squash-merge this MR onto the stack
-		msg := e.getMergeMessage(mr)
-		if mergeErr := e.git.MergeSquash(mr.Branch, msg); mergeErr != nil {
+		msg := e.getMergeMessage(mr, sourceRef)
+		if mergeErr := e.git.MergeSquash(sourceRef, msg); mergeErr != nil {
 			_, _ = fmt.Fprintf(e.output, "[Batch] MR %s: merge failed: %v, removing from batch\n", mr.ID, mergeErr)
 			conflicts = append(conflicts, mr)
 
@@ -158,8 +167,15 @@ func (e *Engineer) BuildRebaseStack(ctx context.Context, batch []*MRInfo, target
 				return nil, nil, fmt.Errorf("reset after merge failure: %w", resetErr)
 			}
 			for _, prev := range stacked {
-				prevMsg := e.getMergeMessage(prev)
-				if rebuildErr := e.git.MergeSquash(prev.Branch, prevMsg); rebuildErr != nil {
+				prevRef, refErr := e.resolveMergeRef(prev.Branch)
+				if refErr != nil {
+					return nil, nil, fmt.Errorf("resolve rebuild branch %s: %w", prev.Branch, refErr)
+				}
+				if prevRef == "" {
+					return nil, nil, fmt.Errorf("rebuild branch %s disappeared during batch rebuild", prev.Branch)
+				}
+				prevMsg := e.getMergeMessage(prev, prevRef)
+				if rebuildErr := e.git.MergeSquash(prevRef, prevMsg); rebuildErr != nil {
 					return nil, nil, fmt.Errorf("rebuild stack for %s: %w", prev.ID, rebuildErr)
 				}
 			}
@@ -174,9 +190,12 @@ func (e *Engineer) BuildRebaseStack(ctx context.Context, batch []*MRInfo, target
 }
 
 // getMergeMessage returns the commit message for a squash-merged MR.
-func (e *Engineer) getMergeMessage(mr *MRInfo) string {
+func (e *Engineer) getMergeMessage(mr *MRInfo, sourceRef string) string {
 	// Try to get the original commit message from the branch
-	msg, err := e.git.GetBranchCommitMessage(mr.Branch)
+	if sourceRef == "" {
+		sourceRef = mr.Branch
+	}
+	msg, err := e.git.GetBranchCommitMessage(sourceRef)
 	if err != nil || strings.TrimSpace(msg) == "" {
 		// Fallback to a descriptive message
 		msg = fmt.Sprintf("Squash merge %s into %s", mr.Branch, mr.Target)
@@ -548,8 +567,15 @@ func (e *Engineer) resetAndRebuildStack(mrs []*MRInfo, target string) error {
 
 	// Rebuild the stack
 	for _, mr := range mrs {
-		msg := e.getMergeMessage(mr)
-		if err := e.git.MergeSquash(mr.Branch, msg); err != nil {
+		sourceRef, refErr := e.resolveMergeRef(mr.Branch)
+		if refErr != nil {
+			return fmt.Errorf("resolve branch %s: %w", mr.Branch, refErr)
+		}
+		if sourceRef == "" {
+			return fmt.Errorf("branch %s disappeared before stack rebuild", mr.Branch)
+		}
+		msg := e.getMergeMessage(mr, sourceRef)
+		if err := e.git.MergeSquash(sourceRef, msg); err != nil {
 			return fmt.Errorf("squash merge %s: %w", mr.ID, err)
 		}
 	}

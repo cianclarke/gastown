@@ -190,6 +190,7 @@ func DefaultMergeQueueConfig() *MergeQueueConfig {
 type MRInfo struct {
 	ID              string     // Bead ID (e.g., "gt-abc123")
 	Branch          string     // Source branch (e.g., "polecat/nux")
+	CommitSHA       string     // Submitted HEAD SHA (used to verify already-landed work)
 	Target          string     // Target branch (e.g., "main")
 	SourceIssue     string     // The work item being merged
 	Worker          string     // Who did the work
@@ -225,7 +226,6 @@ type MRAnomaly struct {
 	Age      time.Duration `json:"age,omitempty"`
 	Detail   string        `json:"detail"`
 }
-
 
 // errMergeSlotTimeout is returned by acquireMainPushSlot when retries are
 // exhausted due to slot contention. Infrastructure errors (beads down,
@@ -324,18 +324,18 @@ func (e *Engineer) LoadConfig() error {
 	// Parse merge_queue section into our config struct
 	// We need special handling for poll_interval (string -> Duration)
 	var mqRaw struct {
-		Enabled              *bool                      `json:"enabled"`
-		OnConflict           *string                    `json:"on_conflict"`
-		RunTests             *bool                      `json:"run_tests"`
-		TestCommand          *string                    `json:"test_command"`
-		DeleteMergedBranches *bool                      `json:"delete_merged_branches"`
-		RetryFlakyTests      *int                       `json:"retry_flaky_tests"`
-		PollInterval         *string                    `json:"poll_interval"`
-		MaxConcurrent        *int                       `json:"max_concurrent"`
-		StaleClaimTimeout    *string                    `json:"stale_claim_timeout"`
-		Gates                map[string]*gateConfigRaw  `json:"gates"`
-		GatesParallel        *bool                      `json:"gates_parallel"`
-		AutoPush             *bool                      `json:"auto_push"`
+		Enabled              *bool                     `json:"enabled"`
+		OnConflict           *string                   `json:"on_conflict"`
+		RunTests             *bool                     `json:"run_tests"`
+		TestCommand          *string                   `json:"test_command"`
+		DeleteMergedBranches *bool                     `json:"delete_merged_branches"`
+		RetryFlakyTests      *int                      `json:"retry_flaky_tests"`
+		PollInterval         *string                   `json:"poll_interval"`
+		MaxConcurrent        *int                      `json:"max_concurrent"`
+		StaleClaimTimeout    *string                   `json:"stale_claim_timeout"`
+		Gates                map[string]*gateConfigRaw `json:"gates"`
+		GatesParallel        *bool                     `json:"gates_parallel"`
+		AutoPush             *bool                     `json:"auto_push"`
 	}
 
 	if err := json.Unmarshal(rawConfig.MergeQueue, &mqRaw); err != nil {
@@ -457,20 +457,20 @@ func (e *Engineer) doMerge(ctx context.Context, branch, target, sourceIssue stri
 		}
 	}
 
-	// Step 1: Verify source branch exists locally (shared .repo.git with polecats)
-	_, _ = fmt.Fprintf(e.output, "[Engineer] Checking local branch %s...\n", branch)
-	exists, err := e.git.BranchExists(branch)
+	// Step 1: Resolve the source ref from local or remote state.
+	_, _ = fmt.Fprintf(e.output, "[Engineer] Resolving source branch %s...\n", branch)
+	sourceRef, err := e.resolveMergeRef(branch)
 	if err != nil {
 		return ProcessResult{
 			Success: false,
-			Error:   fmt.Sprintf("failed to check branch %s: %v", branch, err),
+			Error:   fmt.Sprintf("failed to resolve branch %s: %v", branch, err),
 		}
 	}
-	if !exists {
+	if sourceRef == "" {
 		return ProcessResult{
 			Success:        false,
 			BranchNotFound: true,
-			Error:          fmt.Sprintf("branch %s not found locally", branch),
+			Error:          fmt.Sprintf("branch %s not found locally or on origin", branch),
 		}
 	}
 
@@ -491,7 +491,7 @@ func (e *Engineer) doMerge(ctx context.Context, branch, target, sourceIssue stri
 
 	// Step 3: Check for merge conflicts (using local branch)
 	_, _ = fmt.Fprintf(e.output, "[Engineer] Checking for conflicts...\n")
-	conflicts, err := e.git.CheckConflicts(branch, target)
+	conflicts, err := e.git.CheckConflicts(sourceRef, target)
 	if err != nil {
 		return ProcessResult{
 			Success:  false,
@@ -510,7 +510,7 @@ func (e *Engineer) doMerge(ctx context.Context, branch, target, sourceIssue stri
 	// Step 3.5: Push submodule commits if the branch changes submodule pointers.
 	// The refinery owns all remote pushes — submodule commits must land before the
 	// parent pointer is merged, otherwise main gets dangling submodule references.
-	subChanges, err := e.git.SubmoduleChanges(target, branch)
+	subChanges, err := e.git.SubmoduleChanges(target, sourceRef)
 	if err != nil {
 		_, _ = fmt.Fprintf(e.output, "[Engineer] Warning: could not check submodule changes: %v\n", err)
 	}
@@ -568,7 +568,7 @@ func (e *Engineer) doMerge(ctx context.Context, branch, target, sourceIssue stri
 	// Step 5: Perform the actual merge using squash merge
 	// Get the original commit message from the polecat branch to preserve the
 	// conventional commit format (feat:/fix:) instead of creating redundant merge commits
-	originalMsg, err := e.git.GetBranchCommitMessage(branch)
+	originalMsg, err := e.git.GetBranchCommitMessage(sourceRef)
 	if err != nil {
 		// Fallback to a descriptive message if we can't get the original
 		originalMsg = fmt.Sprintf("Squash merge %s into %s", branch, target)
@@ -578,7 +578,7 @@ func (e *Engineer) doMerge(ctx context.Context, branch, target, sourceIssue stri
 		_, _ = fmt.Fprintf(e.output, "[Engineer] Warning: could not get original commit message: %v\n", err)
 	}
 	_, _ = fmt.Fprintf(e.output, "[Engineer] Squash merging with message: %s\n", strings.TrimSpace(originalMsg))
-	if err := e.git.MergeSquash(branch, originalMsg); err != nil {
+	if err := e.git.MergeSquash(sourceRef, originalMsg); err != nil {
 		// ZFC: Use git's porcelain output to detect conflicts instead of parsing stderr.
 		// GetConflictingFiles() uses `git diff --diff-filter=U` which is proper.
 		conflicts, conflictErr := e.git.GetConflictingFiles()
@@ -1381,6 +1381,7 @@ func issueToMRInfo(issue *beads.Issue, fields *beads.MRFields) *MRInfo {
 	return &MRInfo{
 		ID:              issue.ID,
 		Branch:          fields.Branch,
+		CommitSHA:       fields.CommitSHA,
 		Target:          fields.Target,
 		SourceIssue:     fields.SourceIssue,
 		Worker:          fields.Worker,
@@ -1398,6 +1399,51 @@ func issueToMRInfo(issue *beads.Issue, fields *beads.MRFields) *MRInfo {
 		UpdatedAt:       updatedAt,
 		Assignee:        issue.Assignee,
 	}
+}
+
+func (e *Engineer) resolveMergeRef(branch string) (string, error) {
+	if branch == "" {
+		return "", fmt.Errorf("empty branch name")
+	}
+
+	exists, err := e.git.BranchExists(branch)
+	if err != nil {
+		return "", fmt.Errorf("checking local branch %s: %w", branch, err)
+	}
+	if exists {
+		return branch, nil
+	}
+
+	remoteRef := "origin/" + branch
+	trackingExists, err := e.git.RemoteTrackingBranchExists("origin", branch)
+	if err != nil {
+		return "", fmt.Errorf("checking remote-tracking branch %s: %w", remoteRef, err)
+	}
+	if trackingExists {
+		return remoteRef, nil
+	}
+
+	remoteExists, err := e.git.RemoteBranchExists("origin", branch)
+	if err != nil {
+		return "", fmt.Errorf("checking remote branch %s: %w", branch, err)
+	}
+	if !remoteExists {
+		return "", nil
+	}
+
+	if err := e.git.FetchRemoteTrackingBranch("origin", branch); err != nil {
+		return "", fmt.Errorf("fetching remote branch %s: %w", branch, err)
+	}
+
+	trackingExists, err = e.git.RemoteTrackingBranchExists("origin", branch)
+	if err != nil {
+		return "", fmt.Errorf("verifying fetched remote-tracking branch %s: %w", remoteRef, err)
+	}
+	if !trackingExists {
+		return "", fmt.Errorf("remote branch %s exists but %s was not materialized locally", branch, remoteRef)
+	}
+
+	return remoteRef, nil
 }
 
 // firstOpenBlocker returns the ID of the first open blocker for an issue,

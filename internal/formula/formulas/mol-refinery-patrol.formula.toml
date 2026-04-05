@@ -264,13 +264,16 @@ as branches may exist without MR beads, or MR beads may exist for already-merged
 
 If queue empty, skip to "check-integration-branches" step.
 
-For each MR in the queue, verify the branch still exists:
+For each MR in the queue, verify the branch still exists on the remote:
 ```bash
-git branch -r | grep <branch>
+git ls-remote --exit-code origin refs/heads/<branch>
 ```
 
 If branch doesn't exist for a queued MR:
-- Close the MR bead: `bd close <mr-id> --reason "Branch no longer exists"`
+- If `<commit_sha>` is an ancestor of `origin/<target>`, run post-merge cleanup:
+  `gt mq post-merge <rig> <mr-id> --skip-branch-delete`
+- Otherwise reject it so the source issue stays open for re-dispatch:
+  `gt mq reject <rig> <mr-id> --reason "source branch missing on origin"`
 - Remove from processing queue
 
 Track verified MR list for this cycle."""
@@ -299,7 +302,10 @@ git ls-remote --exit-code origin refs/heads/<polecat-branch>
 ```
 
 If the branch no longer exists (exit code non-zero):
-- Close the MR bead: `bd close <mr-id> --reason "Branch no longer exists"`
+- If `<commit_sha>` is already reachable from `origin/<rebase-target>`, run:
+  `gt mq post-merge <rig> <mr-id> --skip-branch-delete`
+- Otherwise run:
+  `gt mq reject <rig> <mr-id> --reason "source branch missing on origin"`
 - Archive the MERGE_READY mail: `gt mail archive <message-id>`
 - Skip to loop-check — do NOT treat as a merge failure, do NOT nudge the polecat
 
