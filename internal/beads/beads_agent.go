@@ -341,7 +341,12 @@ func (b *Beads) CreateOrReopenAgentBead(id, title string, fields *AgentFields) (
 	if err := target.Update(id, updateOpts); err != nil {
 		return nil, fmt.Errorf("updating agent bead: %w", err)
 	}
-	// Fix type separately — UpdateOptions doesn't support type changes
+	// Fix type separately — UpdateOptions doesn't support type changes.
+	// Ensure custom types are configured in the target database first:
+	// EnsureCustomTypes was called in CreateAgentBead but may have failed
+	// silently (it's best-effort there). A second call here is idempotent
+	// (sentinel-cached) and prevents bd from rejecting --type=agent (gt-bp2).
+	_ = EnsureCustomTypes(targetDir)
 	if _, err := target.run("update", id, "--type=agent"); err != nil {
 		return nil, fmt.Errorf("fixing agent bead type: %w", err)
 	}

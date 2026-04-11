@@ -680,6 +680,8 @@ func TestIsDoltConfigError(t *testing.T) {
 		{"configure custom types", fmt.Errorf("configure custom types in /path: exit 1"), true},
 		{"identity mismatch", fmt.Errorf("identity mismatch: local project_id != database project_id"), true},
 		{"Unknown database", fmt.Errorf("Unknown database 'gastown'"), true},
+		{"invalid issue type agent", fmt.Errorf(`invalid issue type "agent". Valid types: bug, feature, task`), true},
+		{"invalid issue type convoy", fmt.Errorf(`fixing agent bead type: invalid issue type "convoy"`), true},
 		{"generic error", fmt.Errorf("something else failed"), false},
 		{"wrapped not initialized", fmt.Errorf("bd create failed: %w", fmt.Errorf("database not initialized")), true},
 	}

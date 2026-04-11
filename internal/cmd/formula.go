@@ -425,6 +425,14 @@ func executeConvoyFormula(f *formula.Formula, formulaName, targetRig string) err
 	}
 	townBeads := filepath.Join(townRoot, ".beads")
 
+	// Ensure custom types (including 'convoy') are registered before creating the
+	// convoy bead. Without this, bd rejects --type=convoy on databases that haven't
+	// had EnsureCustomTypes run (e.g., after a fresh install or rig add).
+	resolvedBeads := beads.ResolveBeadsDir(townBeads)
+	if err := beads.EnsureCustomTypes(resolvedBeads); err != nil {
+		return fmt.Errorf("ensuring custom types: %w", err)
+	}
+
 	// Resolve the target rig's beads prefix and directory so convoy legs
 	// are created in the correct database. Legs need the rig prefix
 	// (not hq-) so polecats can resolve them via prefix routing.
